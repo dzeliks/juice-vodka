@@ -199,7 +199,8 @@ struct Copies {
 /// the pass copying triangle positions within the pool reads them through a root SRV (`t0`)
 /// instead of the UAV (`u0`) it writes. Off by default.
 fn copy_srv() -> bool {
-    std::env::var("LARP_RT_COPY_SRV").is_ok_and(|v| v.trim() == "1")
+    // vodka-max: on unless =0 (rdna2 radv rt fix)
+    std::env::var("LARP_RT_COPY_SRV").map_or(true, |v| v.trim() != "0")
 }
 
 // SAFETY: D3D12 objects are free-threaded; `counts_data` is a persistent mapping only read.

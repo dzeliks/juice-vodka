@@ -1790,7 +1790,8 @@ const PFP_SYNC_GLOBAL: Global = Global {
 pub(crate) fn pfp_sync() -> bool {
     static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     *ON.get_or_init(|| {
-        let on = std::env::var("LARP_BARRIER_PFP_SYNC").is_ok_and(|v| v.trim() == "1");
+        // vodka-max: on unless =0 (rdna2 radv corruption fix)
+        let on = std::env::var("LARP_BARRIER_PFP_SYNC").map_or(true, |v| v.trim() != "0");
         if on {
             tracing::info!("barriers: RDNA2 Mesa 26.3+ PFP_SYNC_ME workaround enabled (LARP_BARRIER_PFP_SYNC=1)");
         }
