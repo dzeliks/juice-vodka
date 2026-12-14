@@ -1776,9 +1776,70 @@ fn transition_runs(textures: &[Texture], enabled: bool) -> std::borrow::Cow<'_, 
     Cow::Owned(runs)
 }
 
+const ACCESS_INDEX_BUFFER: u32 = 0x4;
+const SYNC_TRIGGERS_PFP: u32 = SYNC_ALL | SYNC_DRAW | SYNC_INDEX_INPUT | SYNC_EXECUTE_INDIRECT;
+const PFP_SYNC_GLOBAL: Global = Global {
+    sync: [SYNC_INDEX_INPUT, SYNC_INDEX_INPUT],
+    access: [ACCESS_INDEX_BUFFER, ACCESS_INDEX_BUFFER],
+};
+
+/// `LARP_BARRIER_PFP_SYNC=1`: RDNA 2 (GFX10.3) Mesa 26.3+ RADV workaround (from freaky-larp
+/// e0542626). Mesa 26.3 removed the unconditional `PFP_SYNC_ME` from GFX10 cache flushes unless
+/// `dstStageMask` includes a PFP-consuming stage (`INDEX_INPUT`, `DRAW_INDIRECT`, ...), which
+/// lets later draws read stale data (growing corruption). Off by default; zero cost unset.
+pub(crate) fn pfp_sync() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| {
+        let on = std::env::var("LARP_BARRIER_PFP_SYNC").is_ok_and(|v| v.trim() == "1");
+        if on {
+            tracing::info!("barriers: RDNA2 Mesa 26.3+ PFP_SYNC_ME workaround enabled (LARP_BARRIER_PFP_SYNC=1)");
+        }
+        on
+    })
+}
+
+/// [`record_raw`], on a direct list with [`pfp_sync`] also making the barrier's last stage
+/// one the PFP consumes (index input), as freaky-larp does.
+fn record(list7: &ID3D12GraphicsCommandList7, globals: &[Global], textures: &[Texture]) {
+    if pfp_sync()
+        // SAFETY: an open list.
+        && unsafe { list7.GetType() } == windows::Win32::Graphics::Direct3D12::D3D12_COMMAND_LIST_TYPE_DIRECT
+    {
+        thread_local! {
+            static PFP_GLOBALS: std::cell::RefCell<Vec<Global>> = const { std::cell::RefCell::new(Vec::new()) };
+        }
+        PFP_GLOBALS.with_borrow_mut(|pg| {
+            pg.clear();
+            let mut has_pfp = false;
+            for &g in globals {
+                if (g.sync[1] & SYNC_TRIGGERS_PFP) != 0 {
+                    has_pfp = true;
+                }
+                pg.push(g);
+            }
+            if !has_pfp {
+                if let Some(last) = pg.iter_mut().rev().find(|g| g.sync[1] != SYNC_NONE && (g.sync[1] & SYNC_SPLIT) == 0) {
+                    last.sync[1] |= SYNC_INDEX_INPUT;
+                    last.access[1] |= ACCESS_INDEX_BUFFER;
+                } else {
+                    pg.push(PFP_SYNC_GLOBAL);
+                }
+            }
+            record_raw(list7, pg, textures);
+            // layout-changing or large (>64) texture batches can split in vkd3d-proton:
+            // a trailing pfp sync after them
+            if textures.len() > 64 || textures.iter().any(|t| t.layout[0] != t.layout[1]) {
+                record_raw(list7, &[PFP_SYNC_GLOBAL], &[]);
+            }
+        });
+        return;
+    }
+    record_raw(list7, globals, textures);
+}
+
 /// Only compact the ranges of identical finalized tuples. The original
 /// per-entry layouts and write intent have already been published by Read.
-fn record(list7: &ID3D12GraphicsCommandList7, globals: &[Global], textures: &[Texture]) {
+fn record_raw(list7: &ID3D12GraphicsCommandList7, globals: &[Global], textures: &[Texture]) {
     static RUNS: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     let enabled = textures.len() > 1 && *RUNS.get_or_init(|| crate::enabled_by_default("LARP_TRANSITION_RUNS"));
     let runs = transition_runs(textures, enabled);
