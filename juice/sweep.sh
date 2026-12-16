@@ -14,7 +14,8 @@ command -v mangohud >/dev/null || juice_die 'install mangohud: the stats come fr
 sweep_data=$JUICE_HOME/sweep-data
 if [[ ! -d $sweep_data ]]; then
     mkdir -p "$LARP_LINUX_DATA"
-    cp -a --reflink=auto "$LARP_LINUX_DATA" "$sweep_data"
+    # -L: a linked save folder is copied, never written through
+    cp -aL --reflink=auto "$LARP_LINUX_DATA" "$sweep_data"
 fi
 export LARP_LINUX_DATA=$sweep_data
 

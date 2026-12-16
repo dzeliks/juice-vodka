@@ -66,6 +66,11 @@ The sweep is a 176.5 s scripted camera flight through downtown, at a 30 fps lock
 
 Series S holds the 30 lock in the city.
 
+### Known issue
+
+About 1 in 12 launches crashes while the opening loads, as on every VODKA build we ran (VODKA #2950 class).
+It happened once on this build too, before the city sweep started. A relaunch gets past it.
+
 ## Patches
 
 On top of VODKA 0.7.6, in commit order. Picked commits keep their authors.
@@ -83,13 +88,16 @@ On top of VODKA 0.7.6, in commit order. Picked commits keep their authors.
   We ported these into VODKA's loader. Both patches are in the build but off in `juice.env`
   (`LARP_PATCH_WAITS=0`, `LARP_PATCH_INSERTQ=0`). They gave the same fps, and they were on in every crash we saw.
 
-**Open VODKA PRs (cache-neutral, applied as posted)**
+**Open VODKA PRs (cache-neutral)**
+
+The performance change of each PR, as it stood when we tested (16 Dec), without the PRs' CI and test-fixture
+commits. #3419 and #3431 have changed upstream since.
 
 - [#3450](https://github.com/skuza-oss/vodka/pull/3450) fewer queue scans for large command list batches, by fantastic-candy
 - [#3456](https://github.com/skuza-oss/vodka/pull/3456) card copy destinations checked without a temporary list, by hodenbaer
 - [#3457](https://github.com/skuza-oss/vodka/pull/3457) bounded in-flight owner map reused in submission planning, by hodenbaer
 - [#3461](https://github.com/skuza-oss/vodka/pull/3461) known views filtered before write-watch page intervals, by hodenbaer
-- [#3431](https://github.com/skuza-oss/vodka/pull/3431) in-place title reads in a per-thread slot, by KurepaBoss (its first two commits: the third came after our tests)
+- [#3431](https://github.com/skuza-oss/vodka/pull/3431) in-place title reads in a per-thread slot, by KurepaBoss (its first two commits)
 - [#3432](https://github.com/skuza-oss/vodka/pull/3432) descriptor record stripes packed into shared lines, by KurepaBoss
 - [#3332](https://github.com/skuza-oss/vodka/pull/3332) PromotedStageCache kept across disjoint transient table fills, by SlhwSR
 - [#3419](https://github.com/skuza-oss/vodka/pull/3419) descriptor table slots reused across shader binds, by fantastic-candy
