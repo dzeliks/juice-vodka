@@ -24,7 +24,7 @@ use windows::core::Interface;
 
 use crate::host::HostList;
 use crate::object::This;
-use crate::pipeline::host::{HostPipeline, RectMode};
+use crate::pipeline::host::{HostPipeline, PROMOTED_STAGE_MAX_TABLES, RectMode};
 use crate::shadow::UploadUnavailable;
 use crate::tablefill::Described;
 
@@ -1416,7 +1416,6 @@ impl PendingStage {
 
 const PROMOTED_STAGE_SETS: usize = 64;
 const PROMOTED_STAGE_WAYS: usize = 2;
-const PROMOTED_STAGE_MAX_TABLES: usize = 4;
 const PROMOTED_STAGE_MAX_ARGS: usize = 24;
 const PROMOTED_TRANSIENT_SPANS: usize = 16;
 const CONSOLE_DESCRIPTOR_BYTES: u64 = 32;
@@ -1551,52 +1550,16 @@ fn snapshot_table_slot(roots: &[Root], table_slots: &[SlotTable], slot: u8) -> O
     }
 }
 
-fn collect_promoted_table_slots(
-    stage: &crate::pipeline::host::Stage,
+fn snapshot_promoted_tables(
+    slots: &[u8],
     roots: &[Root],
     table_slots: &[SlotTable],
 ) -> Option<([PromotedTableSnapshot; PROMOTED_STAGE_MAX_TABLES], u8)> {
     let mut out = [PromotedTableSnapshot::default(); PROMOTED_STAGE_MAX_TABLES];
-    let mut count = 0usize;
-    let mut add = |slot: u8| -> bool {
-        for snap in &out[..count] {
-            if snap.slot == slot {
-                return true;
-            }
-        }
-        if count >= PROMOTED_STAGE_MAX_TABLES {
-            return false;
-        }
-        let Some(snap) = snapshot_table_slot(roots, table_slots, slot) else {
-            return false;
-        };
-        out[count] = snap;
-        count += 1;
-        true
-    };
-    for &(_, table_slot, _, _, _) in &stage.promoted_srvs {
-        if !add(table_slot) {
-            return None;
-        }
+    for (snapshot, &slot) in out.get_mut(..slots.len())?.iter_mut().zip(slots) {
+        *snapshot = snapshot_table_slot(roots, table_slots, slot)?;
     }
-    for &(_, table_slot, _, _, _) in &stage.promoted_table_srvs {
-        if !add(table_slot) {
-            return None;
-        }
-    }
-    if let Some(bundle) = &stage.promoted_bundle {
-        for &(_, _, table_slot, _, _) in &bundle.entries {
-            if !add(table_slot) {
-                return None;
-            }
-        }
-    }
-    for &(table_slot, _, _) in &stage.promoted_cbvs {
-        if !add(table_slot) {
-            return None;
-        }
-    }
-    Some((out, count as u8))
+    Some((out, slots.len() as u8))
 }
 
 fn persistent_tables_unchanged(tables: &[PromotedTableSnapshot]) -> bool {
@@ -5882,8 +5845,9 @@ impl State {
                         unsafe { self.sent.set(list, compute, arg.param, arg.kind, arg.value) };
                     }
                     cached_promoted_slot = Some((set_idx, way_idx));
-                } else if let Some((tables, table_count)) =
-                    collect_promoted_table_slots(stage, roots, table_slots)
+                } else if let Some(slots) = stage.promoted_table_slots()
+                    && let Some((tables, table_count)) =
+                        snapshot_promoted_tables(slots, roots, table_slots)
                 {
                     pending_cache = Some(PendingStage::new(epoch, tables, table_count));
                 }
@@ -13881,6 +13845,27 @@ mod lasts_tests {
 #[cfg(test)]
 mod promoted_stage_cache_tests {
     use super::*;
+
+    #[test]
+    fn promoted_table_snapshots_follow_rebinds_and_refuse_missing_slots() {
+        let slots = [1];
+        let mut roots = [Root::None, Root::Table(0x1000)];
+        let mut tables = [SlotTable::default(), SlotTable::default()];
+        tables[1].described = Described::Transient(0xAA);
+        tables[1].table = 0x1000;
+        let (first, count) = snapshot_promoted_tables(&slots, &roots, &tables).unwrap();
+        assert_eq!(count, 1);
+        assert_eq!(first[0].table_addr, 0x1000);
+
+        roots[1] = Root::Table(0x2000);
+        assert!(snapshot_promoted_tables(&slots, &roots, &tables).is_none());
+        tables[1].table = 0x2000;
+        let (next, _) = snapshot_promoted_tables(&slots, &roots, &tables).unwrap();
+        assert_eq!(next[0].table_addr, 0x2000);
+        assert!(snapshot_promoted_tables(&[1, 2], &roots, &tables).is_none());
+        tables[1].described = Described::None;
+        assert!(snapshot_promoted_tables(&slots, &roots, &tables).is_none());
+    }
 
     fn make_epoch() -> PromotedStageEpoch {
         PromotedStageEpoch {

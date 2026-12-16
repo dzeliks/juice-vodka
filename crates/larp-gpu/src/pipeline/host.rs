@@ -652,6 +652,9 @@ pub(crate) fn table_srv_range_flags(
 /// What a bind of a stage reads of its program alone, laid out once when
 /// the host pipeline is made (`crate::draw`'s `bind` and `table_lists`).
 pub(crate) struct Plan {
+    /// Shared by all pipelines using this translation. Filled on the first
+    /// cache miss. None inside the cell means more slots than the cache holds.
+    promoted_tables: OnceLock<Option<PromotedTableSlots>>,
     /// It reads its view tables through lists (`t<SLOT_TABLES>`).
     pub(crate) lists: bool,
     /// It reads title memory by address (`t<SLOT_MEMORY>`); it traces a
@@ -699,6 +702,45 @@ pub(crate) struct TablePlan {
     /// computed ones. Diagnostics builds.
     #[cfg(feature = "diagnostics")]
     pub(crate) constant_reads: Vec<(u32, u32, u32)>,
+}
+
+pub(crate) const PROMOTED_STAGE_MAX_TABLES: usize = 4;
+
+/// Root slots needed to validate a promoted stage, in first-use order.
+/// Only the slot numbers are fixed. Each bind still reads the live tables.
+#[derive(Default)]
+struct PromotedTableSlots {
+    slots: [u8; PROMOTED_STAGE_MAX_TABLES],
+    len: u8,
+}
+
+impl PromotedTableSlots {
+    fn from_bindings(
+        srvs: &[(u8, u8, u32, u32, u32)],
+        table_srvs: &[(u8, u8, u32, u8, u32)],
+        bundle: Option<&BundlePlan>,
+        cbvs: &[(u8, u32, u32)],
+    ) -> Option<Self> {
+        let mut tables = Self::default();
+        let bundled = bundle.map_or(&[][..], |b| b.entries.as_slice());
+        let slots = srvs
+            .iter()
+            .map(|s| s.1)
+            .chain(table_srvs.iter().map(|s| s.1))
+            .chain(bundled.iter().map(|e| e.2))
+            .chain(cbvs.iter().map(|c| c.0));
+        for slot in slots {
+            if !tables.as_slice().contains(&slot) {
+                *tables.slots.get_mut(usize::from(tables.len))? = slot;
+                tables.len += 1;
+            }
+        }
+        Some(tables)
+    }
+
+    fn as_slice(&self) -> &[u8] {
+        &self.slots[..usize::from(self.len)]
+    }
 }
 
 impl Plan {
@@ -779,6 +821,7 @@ impl Plan {
             })
             .collect();
         Plan {
+            promoted_tables: OnceLock::new(),
             lists: host.root_srvs.contains(&SLOT_TABLES),
             memory: host.root_srvs.contains(&SLOT_MEMORY),
             structures: host.root_srvs.iter().any(|&s| sites::is_rtas_slot(s)),
@@ -796,6 +839,24 @@ impl Plan {
 }
 
 impl Stage {
+    /// Promotions come from the translation. Pipeline-specific root parameter
+    /// numbers can differ, but the title's table slots do not. The only SRVs
+    /// shared across stages are system slots outside the promoted range.
+    pub(crate) fn promoted_table_slots(&self) -> Option<&[u8]> {
+        self.plan
+            .promoted_tables
+            .get_or_init(|| {
+                PromotedTableSlots::from_bindings(
+                    &self.promoted_srvs,
+                    &self.promoted_table_srvs,
+                    self.promoted_bundle.as_ref(),
+                    &self.promoted_cbvs,
+                )
+            })
+            .as_ref()
+            .map(PromotedTableSlots::as_slice)
+    }
+
     pub(crate) fn translated(&self) -> &Translated {
         if self.lean {
             self.shader.unpromoted_translated(self.quad)
@@ -2323,6 +2384,42 @@ fn root_signature(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn promoted_table_slots_preserve_order_across_binding_kinds() {
+        let srvs = [(0, 7, 0, 16, 0), (1, 7, 1, 32, 1)];
+        let tables = [(0, 3, 0, 2, 2)];
+        let bundle = BundlePlan {
+            param: 3,
+            count: 2,
+            entries: vec![(0, 1, 7, 0, 2), (1, 2, 0, 1, 2)],
+        };
+        let plan = PromotedTableSlots::from_bindings(
+            &srvs,
+            &tables,
+            Some(&bundle),
+            &[(255, 0, 4), (3, 0, 5)],
+        )
+        .unwrap();
+        assert_eq!(plan.as_slice(), [7, 3, 0, 255]);
+    }
+
+    #[test]
+    fn promoted_table_slots_reject_only_more_than_four_distinct_slots() {
+        let empty = PromotedTableSlots::from_bindings(&[], &[], None, &[]).unwrap();
+        assert!(empty.as_slice().is_empty());
+        let cbvs = [
+            (1, 0, 0),
+            (2, 0, 1),
+            (3, 0, 2),
+            (4, 0, 3),
+            (4, 1, 4),
+            (5, 0, 5),
+        ];
+        let full = PromotedTableSlots::from_bindings(&[], &[], None, &cbvs[..5]).unwrap();
+        assert_eq!(full.as_slice(), [1, 2, 3, 4]);
+        assert!(PromotedTableSlots::from_bindings(&[], &[], None, &cbvs).is_none());
+    }
 
     fn guard_shader(stage: &'static str, hash: &str) -> Arc<Shader> {
         Arc::new(Shader {
