@@ -28,6 +28,8 @@ mod parachute_guard;
 mod detour;
 pub mod ps5_rumble;
 pub mod vehicle_notch;
+// one-off city bench: xmem's scripted camera flight (VICTORY_BENCH_ROUTE=citysweep)
+pub mod bench_route;
 mod hooks;
 pub mod prepare;
 mod after;

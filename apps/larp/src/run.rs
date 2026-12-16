@@ -323,6 +323,9 @@ pub fn run(
     crate::hooks::speech(&hash, image.base());
     crate::hooks::video_planes(&hash, image.base());
     crate::heap_events::heap_events(&hash, image.base());
+    // one-off city bench: the scripted camera flight, off without VICTORY_BENCH_ROUTE
+    // SAFETY: the image stays mapped and nothing of it has run yet.
+    unsafe { larp_loader::bench_route::apply_asked(image.base(), image.info().size_of_image as usize) };
     let late = LateDlls {
         host: resolver.host.clone(),
         title_dir: title_dir.to_owned(),
