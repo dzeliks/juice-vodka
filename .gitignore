@@ -39,3 +39,6 @@ node_modules/
 *.vkt
 *.vkt.*.partial
 /replay-output/
+
+# juice-vodka: your own paths and overrides
+/juice/local.env
